@@ -34,6 +34,7 @@ JX.install('DiffChangeset', {
     this._rightID = data.right;
 
     this._displayPath = JX.$H(data.displayPath);
+    this._anchorName = data.anchorName;
     this._pathParts = data.pathParts;
     this._icon = data.icon;
 
@@ -87,6 +88,7 @@ JX.install('DiffChangeset', {
     _visible: true,
 
     _displayPath: null,
+    _anchorName: null,
 
     _changesetList: null,
     _icon: null,
@@ -174,6 +176,79 @@ JX.install('DiffChangeset', {
 
 
     /**
+     * Is the content of this changeset present in the document?
+     *
+     * Unlike @{method:isLoaded}, which is `true` when a load was requested,
+     * this method returns `false` until the content arrives. It is also
+     * `false` for a changeset which was never requested.
+     *
+     * @return bool True if the content is present.
+     */
+    hasContent: function() {
+      return !this._isLoading;
+    },
+
+
+    /**
+     * Get the anchor name which identifies this changeset in a URI fragment,
+     * like "change-abcdefghijkl".
+     *
+     * @return string|null Anchor name.
+     */
+    getAnchorName: function() {
+      return this._anchorName;
+    },
+
+
+    /**
+     * Get the node which contains this changeset.
+     *
+     * @return node Changeset node.
+     */
+    getNode: function() {
+      return this._node;
+    },
+
+
+    /**
+     * Find the line number cell for a line in the document.
+     *
+     * @param string Display side, either "left" or "right".
+     * @param int Line number.
+     * @return node|null Line number cell, or null if the line is not in the
+     *   document.
+     */
+    getLineNumberNode: function(side, number) {
+      var changeset_id;
+      if (side === 'left') {
+        changeset_id = this.getLeftChangesetID();
+      } else {
+        changeset_id = this.getRightChangesetID();
+      }
+
+      if (!changeset_id) {
+        return null;
+      }
+
+      // Line number cells have IDs like "C123NL45". See getLineIDPrefixes()
+      // in DifferentialChangesetHTMLRenderer. The "O" or "N" tells which file
+      // of the changeset this side shows. In a diff of diffs, the left side
+      // can show the new file, so try both.
+      var list = this.getChangesetList();
+      var parts = ['O', 'N'];
+      for (var ii = 0; ii < parts.length; ii++) {
+        var id = 'C' + changeset_id + parts[ii] + 'L' + number;
+        var node = document.getElementById(id);
+        if (node && (list.getDisplaySideFromHeader(node) === side)) {
+          return node;
+        }
+      }
+
+      return null;
+    },
+
+
+    /**
      * Configure stabilization of the document position on content load.
      *
      * When we dump the changeset into the document, we can try to stabilize
@@ -224,6 +299,26 @@ JX.install('DiffChangeset', {
       }
 
       return this.reload();
+    },
+
+
+    /**
+     * Load this changeset before other changesets.
+     *
+     * Use this method when the user explicitly requests this changeset, for
+     * example by clicking a "Load" link or a link to a line in it.
+     *
+     * @return this
+     */
+    loadFirst: function() {
+      this.load();
+
+      var routable = this.getRoutable();
+      if (routable) {
+        routable.setPriority(2000);
+      }
+
+      return this;
     },
 
 
@@ -299,6 +394,102 @@ JX.install('DiffChangeset', {
       return this;
     },
 
+    /**
+     * Show the file contents if a shield hides them, for example the shield
+     * for generated code.
+     *
+     * @return bool True if a request to show the contents started.
+     */
+    expandShield: function() {
+      var links = JX.DOM.scry(this._node, 'a', 'show-more');
+      for (var ii = 0; ii < links.length; ii++) {
+        // Other "show-more" links show hidden context. Only use the link in
+        // the shield.
+        var cell = JX.DOM.findAbove(links[ii], 'td');
+        var classes = ' ' + cell.className + ' ';
+        if (classes.indexOf(' differential-shield ') === -1) {
+          continue;
+        }
+
+        var data = JX.Stratcom.getData(links[ii]);
+        var target = JX.DOM.findAbove(cell, 'tr', 'context-target');
+        this.loadContext(data.range, target);
+        return true;
+      }
+
+      return false;
+    },
+
+    /**
+     * Show the hidden context which contains a line, if the line is in
+     * hidden context.
+     *
+     * @param string Display side, either "left" or "right".
+     * @param int Line number.
+     * @return bool True if a request to show the context started.
+     */
+    expandContextForLine: function(side, number) {
+      var targets = JX.DOM.scry(this._node, 'tr', 'context-target');
+      for (var ii = 0; ii < targets.length; ii++) {
+        var target = targets[ii];
+
+        // The lines in the hidden context are between the line above the
+        // context row and the line below it. If there is no line above or
+        // below, the context is at the start or the end of the file.
+        var above = this._getNearLineNumber(target, side, 'previousSibling');
+        if ((above !== null) && (number <= above)) {
+          continue;
+        }
+
+        var below = this._getNearLineNumber(target, side, 'nextSibling');
+        if ((below !== null) && (number >= below)) {
+          continue;
+        }
+
+        // Use the link which shows all of the context. The shield does not
+        // have this link.
+        var links = JX.DOM.scry(target, 'a', 'show-more');
+        for (var jj = 0; jj < links.length; jj++) {
+          var data = JX.Stratcom.getData(links[jj]);
+          if (data.type === 'all') {
+            this.loadContext(data.range, target);
+            return true;
+          }
+        }
+      }
+
+      return false;
+    },
+
+    _getNearLineNumber: function(row, side, direction) {
+      // Find the nearest row in a direction with a line number on a side,
+      // and return that line number.
+      var list = this.getChangesetList();
+
+      var cursor = row[direction];
+      while (cursor) {
+        var cells = cursor.childNodes;
+        for (var ii = 0; ii < cells.length; ii++) {
+          var cell = cells[ii];
+          if (!cell.getAttribute) {
+            continue;
+          }
+
+          var number = parseInt(cell.getAttribute('data-n'), 10);
+          if (!number) {
+            continue;
+          }
+
+          if (list.getDisplaySideFromHeader(cell) === side) {
+            return number;
+          }
+        }
+        cursor = cursor[direction];
+      }
+
+      return null;
+    },
+
     loadAllContext: function() {
       var nodes = JX.DOM.scry(this._node, 'tr', 'context-target');
       for (var ii = 0; ii < nodes.length; ii++) {
@@ -332,6 +523,8 @@ JX.install('DiffChangeset', {
      * Receive a response to a context request.
      */
     _oncontext: function(target, response) {
+      this.getChangesetList().willLoadChangeset();
+
       // TODO: This should be better structured.
       // If the response comes back with several top-level nodes, the last one
       // is the actual context; the others are headers. Add any headers first,
@@ -350,6 +543,10 @@ JX.install('DiffChangeset', {
       root.removeChild(target);
 
       this._onchangesetresponse(response);
+
+      // The new rows can contain the line in a link to a line, and they move
+      // the lines below them.
+      this.getChangesetList().didLoadChangeset(this);
     },
 
     _moveRows: function(src, dst, before) {
@@ -588,6 +785,8 @@ JX.install('DiffChangeset', {
         return;
       }
 
+      this.getChangesetList().willLoadChangeset();
+
       // As we populate the changeset list, we try to hold the document scroll
       // position steady, so that, e.g., users who want to leave a comment on a
       // diff with a large number of changes don't constantly have the text
@@ -668,6 +867,8 @@ JX.install('DiffChangeset', {
       }
 
       this._onchangesetresponse(response);
+
+      this.getChangesetList().didLoadChangeset(this);
     },
 
     _onchangesetresponse: function(response) {

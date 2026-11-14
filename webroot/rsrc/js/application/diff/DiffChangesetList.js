@@ -84,6 +84,15 @@ JX.install('DiffChangesetList', {
     JX.enableDispatch(window, 'selectionchange');
     JX.Stratcom.listen('selectionchange', null, onrange);
 
+    var onlinelink = JX.bind(this, this._ifawake, this._onlinelink);
+    JX.Stratcom.listen(
+      'click',
+      ['differential-changeset', 'tag:td'],
+      onlinelink);
+
+    var onhashchange = JX.bind(this, this._ifawake, this._loadLineAnchor);
+    JX.Stratcom.listen('hashchange', null, onhashchange);
+
     this._setupInlineCommentListeners();
   },
 
@@ -113,6 +122,14 @@ JX.install('DiffChangesetList', {
     _rangeActive: false,
     _rangeOrigin: null,
     _rangeTarget: null,
+
+    _lineAnchor: null,
+    _lineAnchorCells: null,
+    _lineAnchorScroll: false,
+    _lineAnchorScrollNode: null,
+    _lineAnchorScrollY: null,
+    _lineAnchorScrollTime: null,
+    _lineAnchorHighlight: null,
 
     _bannerNode: null,
     _unsavedButton: null,
@@ -153,6 +170,8 @@ JX.install('DiffChangesetList', {
 
       this._initialized = true;
       var pht = this.getTranslations();
+
+      this._loadLineAnchor();
 
       // We may be viewing the normal "/D123" view (with all the changesets)
       // or the standalone view (with just one changeset). In the standalone
@@ -301,13 +320,7 @@ JX.install('DiffChangesetList', {
       var node = JX.$(data.id);
       var changeset = this.getChangesetForNode(node);
 
-      changeset.load();
-
-      // TODO: Move this into Changeset.
-      var routable = changeset.getRoutable();
-      if (routable) {
-        routable.setPriority(2000);
-      }
+      changeset.loadFirst();
     },
 
     _installKey: function(key, group, label, handler) {
@@ -1708,6 +1721,291 @@ JX.install('DiffChangesetList', {
       return (th.parentNode.firstChild != th) ? 'right' : 'left';
     },
 
+    _onlinelink: function(e) {
+      // When the user clicks the text of a line, put a link to the line into
+      // the URI, like "#change-abcdefghijklR23", so they can copy it. Clicking
+      // a line number creates an inline comment instead. Don't change the
+      // document here.
+
+      if (!e.isNormalClick()) {
+        return;
+      }
+
+      // Ignore clicks on links (like symbol links) and clicks inside inline
+      // comments.
+      if (!e.getNode('differential-diff') ||
+          e.getNode('inline-row') ||
+          e.getNode('tag:a')) {
+        return;
+      }
+
+      // Don't change the URI when the user selects text, for example to copy
+      // it.
+      var selection = window.getSelection();
+      if (selection && !selection.isCollapsed) {
+        return;
+      }
+
+      var cell = e.getNode('tag:td');
+      if (!this._isContentCell(cell)) {
+        return;
+      }
+
+      var number_cell = this._getLineNumberCellForContent(cell);
+      if (!number_cell) {
+        return;
+      }
+
+      var node = e.getNode('differential-changeset');
+      var anchor = this.getChangesetForNode(node).getAnchorName();
+      if (!anchor) {
+        return;
+      }
+
+      var side = this.getDisplaySideFromHeader(number_cell);
+      var number = this.getLineNumberFromHeader(number_cell);
+      var fragment = anchor + (side === 'left' ? 'L' : 'R') + number;
+
+      // Use "replaceState()" instead of changing "location.hash", so the
+      // browser does not scroll or add a history entry. Keep the history
+      // state, because Quicksand stores the page ID in it. We don't use
+      // "JX.History.replace()" because it discards the state. Change only the
+      // fragment, so the path and the query string stay exactly the same.
+      window.history.replaceState(window.history.state, '', '#' + fragment);
+    },
+
+    _getLineNumberCellForContent: function(cell) {
+      // Walk left to the line number cell for this side of the diff. If we
+      // get to the content of the other side first, this side has no line
+      // number. For example, this is the empty right side of a removed line
+      // in the two-up view.
+      var cursor = cell.previousSibling;
+      while (cursor) {
+        if (JX.DOM.isType(cursor, 'td')) {
+          if (this._isContentCell(cursor)) {
+            return null;
+          }
+
+          if (this.getLineNumberFromHeader(cursor)) {
+            return cursor;
+          }
+        }
+        cursor = cursor.previousSibling;
+      }
+
+      return null;
+    },
+
+    _getContentCellForLineNumber: function(cell) {
+      // Walk right past the other line number and the copy marker, if they
+      // are there, to the content of the line.
+      var cursor = cell.nextSibling;
+      while (cursor && !this._isContentCell(cursor)) {
+        cursor = cursor.nextSibling;
+      }
+
+      return cursor;
+    },
+
+    _loadLineAnchor: function() {
+      // If the URI has a link to a line, like "#change-abcdefghijklL11", load
+      // the changeset if necessary, then scroll to the line and highlight it.
+
+      this._setLineAnchorHighlight(null);
+      this._setLineAnchorScroll(null);
+      this._lineAnchor = null;
+
+      var fragment = window.location.hash.replace(/^#/, '');
+      if (!fragment.length) {
+        return;
+      }
+
+      for (var ii = 0; ii < this._changesets.length; ii++) {
+        var changeset = this._changesets[ii];
+
+        var anchor = changeset.getAnchorName();
+        if (!anchor || (fragment.indexOf(anchor) !== 0)) {
+          continue;
+        }
+
+        // If this is a link to the changeset and not to a line, the normal
+        // anchor behavior handles it.
+        var match = fragment.substring(anchor.length).match(/^([LR])(\d+)$/);
+        if (!match) {
+          return;
+        }
+
+        this._lineAnchor = {
+          changeset: changeset,
+          side: (match[1] === 'L') ? 'left' : 'right',
+          number: parseInt(match[2], 10)
+        };
+
+        if (!changeset.hasContent()) {
+          // If this changeset does not load automatically, load it now. In
+          // all cases, load it before other changesets.
+          changeset.loadFirst();
+        } else {
+          this.didLoadChangeset(changeset);
+        }
+
+        return;
+      }
+    },
+
+    willLoadChangeset: function() {
+      // If the user scrolled away from the line in a link to a line, stop the
+      // scroll to the line. Do this check before the new content changes the
+      // document, and before "stabilization" changes the scroll position.
+      // Do not use "scroll" events: if the user scrolls, and a changeset loads
+      // before the event, the event sees the position that we set.
+      //
+      // Also stop if no content loaded for some time. For example, if a
+      // changeset request failed, that changeset never loads, and a later
+      // context load ("Show N more lines") must not scroll to the line.
+      if (this._lineAnchorScroll) {
+        var idle = (new Date().getTime() - this._lineAnchorScrollTime);
+        if (idle > 10000) {
+          this._setLineAnchorScroll(null);
+        } else if (JX.Vector.getScroll().y !== this._lineAnchorScrollY) {
+          this._setLineAnchorScroll(null);
+        }
+      }
+    },
+
+    didLoadChangeset: function(changeset) {
+      // If the changeset with the highlighted line reloaded (for example,
+      // after a change in "View Options"), the highlighted cells are not in
+      // the document. Highlight the line in the new content.
+      var highlight = this._lineAnchorHighlight;
+      if (highlight && (highlight.changeset === changeset)) {
+        var cells = this._lineAnchorCells;
+        if (cells && !document.body.contains(cells[0])) {
+          this._setLineAnchorHighlight(null);
+          var new_node = changeset.getLineNumberNode(
+            highlight.side,
+            highlight.number);
+          if (new_node) {
+            this._setLineAnchorHighlight(new_node, highlight);
+          }
+        }
+      }
+
+      var anchor = this._lineAnchor;
+      if (anchor && (anchor.changeset === changeset)) {
+        this._lineAnchor = null;
+
+        var node = changeset.getLineNumberNode(anchor.side, anchor.number);
+        if (node) {
+          // If the viewer collapsed this changeset before, the line is in the
+          // document, but it is hidden. Show the changeset.
+          if (!changeset.isVisible()) {
+            changeset.setVisible(true);
+          }
+
+          this._setLineAnchorHighlight(node, anchor);
+          this._setLineAnchorScroll(node);
+        } else if (!anchor.expandedShield && changeset.expandShield()) {
+          // A shield hides the file contents (for example, for generated
+          // code). Show the contents, and try again when they load. Do each
+          // expansion only one time, so we do not loop if the line is not in
+          // the contents.
+          anchor.expandedShield = true;
+          this._lineAnchor = anchor;
+        } else if (!anchor.expandedContext &&
+            changeset.expandContextForLine(anchor.side, anchor.number)) {
+          // The line is in context which is not shown. Show the context, and
+          // try again when it loads.
+          anchor.expandedContext = true;
+          this._lineAnchor = anchor;
+        } else {
+          // The line is not in the file. Show the file, so the user can see
+          // where the link goes.
+          this._setLineAnchorScroll(changeset.getNode());
+        }
+      }
+
+      if (!this._lineAnchorScroll) {
+        return;
+      }
+
+      // If the changeset reloaded, the node is not in the document, and its
+      // position is not correct.
+      var scroll_node = this._lineAnchorScrollNode;
+      if (!document.body.contains(scroll_node)) {
+        this._setLineAnchorScroll(null);
+        return;
+      }
+
+      // Changesets which load after this one can move the line, and the
+      // document may be too short to scroll to the line until changesets
+      // below it load. Scroll to the line again until all changesets load,
+      // or until the user scrolls (see willLoadChangeset()).
+      JX.DOM.scrollToPosition(0, JX.$V(scroll_node).y - 60);
+      this._lineAnchorScrollY = JX.Vector.getScroll().y;
+      this._lineAnchorScrollTime = new Date().getTime();
+
+      for (var ii = 0; ii < this._changesets.length; ii++) {
+        var item = this._changesets[ii];
+
+        // This changeset was requested, but its content is not in the
+        // document yet.
+        if (item.isLoaded() && !item.hasContent()) {
+          return;
+        }
+      }
+
+      this._setLineAnchorScroll(null);
+    },
+
+    _setLineAnchorScroll: function(node) {
+      // Start or stop the scroll to a link to a line. The scroll occurs in
+      // didLoadChangeset().
+      this._lineAnchorScroll = !!node;
+      this._lineAnchorScrollNode = node;
+      this._lineAnchorScrollY = null;
+      this._lineAnchorScrollTime = new Date().getTime();
+    },
+
+    _setLineAnchorHighlight: function(node, anchor) {
+      // Highlight the line number cell "node" and the content of its line.
+      // "anchor" tells which line it is (changeset, side and number), so we
+      // can highlight the line again if the changeset reloads.
+      var ii;
+
+      this._lineAnchorHighlight = null;
+
+      var cells = this._lineAnchorCells;
+      if (cells) {
+        for (ii = 0; ii < cells.length; ii++) {
+          JX.DOM.alterClass(cells[ii], 'line-anchor-target', false);
+        }
+        this._lineAnchorCells = null;
+      }
+
+      if (!node) {
+        return;
+      }
+
+      cells = [node];
+
+      var content_cell = this._getContentCellForLineNumber(node);
+      if (content_cell) {
+        cells.push(content_cell);
+      }
+
+      for (ii = 0; ii < cells.length; ii++) {
+        JX.DOM.alterClass(cells[ii], 'line-anchor-target', true);
+      }
+
+      this._lineAnchorCells = cells;
+      this._lineAnchorHighlight = {
+        changeset: anchor.changeset,
+        side: anchor.side,
+        number: anchor.number
+      };
+    },
+
     _onrangedown: function(e) {
       // NOTE: We're allowing "mousedown" from a touch event through so users
       // can leave inlines on a single line.
@@ -2554,6 +2852,13 @@ JX.install('DiffChangesetList', {
         return;
       }
 
+      // In unified mode, the selection can start on an old line and end on
+      // a new line. An inline comment can not be on both sides.
+      if (head_loc.displayColumn !== last_loc.displayColumn) {
+        this._setSourceSelection(null, null);
+        return;
+      }
+
       head_loc.offset += ranges[min].startOffset;
       last_loc.offset += ranges[max].endOffset;
 
@@ -2680,8 +2985,6 @@ JX.install('DiffChangesetList', {
       // Find the line number and display column for the fragment.
       var line = null;
       var column_count = -1;
-      var has_new = false;
-      var has_old = false;
       var offset = null;
       var target_node = null;
       var td;
@@ -2711,22 +3014,17 @@ JX.install('DiffChangesetList', {
           is_end = false;
         }
 
+        var is_unified = false;
         var cursor = td;
         while (cursor) {
-          if (cursor.getAttribute('data-copy-mode')) {
+          var copy_mode = cursor.getAttribute('data-copy-mode');
+          if (copy_mode === 'copy-unified') {
+            // In unified mode, all lines use the same content column, so we
+            // can't count content columns. Use the side of the line number
+            // instead, below.
+            is_unified = true;
+          } else if (copy_mode) {
             column_count++;
-          } else {
-            // In unified mode, the content column isn't currently marked
-            // with an attribute, and we can't count content columns anyway.
-            // Keep track of whether or not we see a "NL" (New Line) column
-            // and/or an "OL" (Old Line) column to try to puzzle out which
-            // side of the display change we're on.
-
-            if (cursor.id.match(/NL/)) {
-              has_new = true;
-            } else if (cursor.id.match(/OL/)) {
-              has_old = true;
-            }
           }
 
           var n = parseInt(cursor.getAttribute('data-n'));
@@ -2745,16 +3043,16 @@ JX.install('DiffChangesetList', {
           return null;
         }
 
+        if (is_unified) {
+          // The line number nearest to the content is the new line number
+          // for added and context lines, and the old line number for removed
+          // lines.
+          var side = this.getDisplaySideFromHeader(target_node);
+          column_count = (side === 'right') ? 1 : 0;
+        }
+
         if (column_count < 0) {
-          if (has_new || has_old) {
-            if (has_new) {
-              column_count = 1;
-            } else {
-              column_count = 0;
-            }
-          } else {
-            return null;
-          }
+          return null;
         }
 
         var info = this._getSelectionOffset(td, fragment);
