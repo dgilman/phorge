@@ -86,9 +86,12 @@ JX.behavior('phabricator-watch-anchor', function() {
     if (!node) {
       if (retry_ms > 0) {
         retry_ms -= wait_ms;
-        setTimeout(try_anchor, wait_ms);
+        setTimeout(seek_anchor, wait_ms);
         return;
       }
+
+      // We stopped trying.
+      return;
     }
 
     // If we've found a new target, highlight it.
