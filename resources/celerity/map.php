@@ -10,7 +10,7 @@ return array(
     'conpherence.pkg.css' => '6b95fabb',
     'conpherence.pkg.js' => 'd153366a',
     'core.pkg.css' => '3ae270b9',
-    'core.pkg.js' => '1f927b2d',
+    'core.pkg.js' => '7bc79563',
     'dark-console.pkg.js' => 'fc078065',
     'differential.pkg.css' => '6ecd8cff',
     'differential.pkg.js' => '286b2cf3',
@@ -431,7 +431,7 @@ return array(
     'rsrc/js/core/behavior-tokenizer.js' => '3b4899b0',
     'rsrc/js/core/behavior-tooltip.js' => '1e25ede7',
     'rsrc/js/core/behavior-user-menu.js' => '808d36b2',
-    'rsrc/js/core/behavior-watch-anchor.js' => 'a77e2cbd',
+    'rsrc/js/core/behavior-watch-anchor.js' => '99dcf942',
     'rsrc/js/core/behavior-workflow.js' => '9623adc1',
     'rsrc/js/core/darkconsole/DarkLog.js' => 'd8a27e0d',
     'rsrc/js/core/darkconsole/DarkMessage.js' => 'ef0160d8',
@@ -578,7 +578,7 @@ return array(
     'javelin-behavior-phabricator-tooltips' => '1e25ede7',
     'javelin-behavior-phabricator-transaction-comment-form' => '2bdadf1a',
     'javelin-behavior-phabricator-transaction-list' => '9cec214e',
-    'javelin-behavior-phabricator-watch-anchor' => 'a77e2cbd',
+    'javelin-behavior-phabricator-watch-anchor' => '99dcf942',
     'javelin-behavior-pholio-mock-edit' => 'e10d1263',
     'javelin-behavior-pholio-mock-view' => 'e9592389',
     'javelin-behavior-phorge-remarkup-assist-action' => 'b5667fbb',
@@ -1646,6 +1646,12 @@ return array(
       'javelin-stratcom',
       'phabricator-notification',
     ),
+    '99dcf942' => array(
+      'javelin-behavior',
+      'javelin-stratcom',
+      'javelin-dom',
+      'javelin-vector',
+    ),
     '9a68421a' => array(
       'javelin-install',
     ),
@@ -1746,12 +1752,6 @@ return array(
     'a64672b5' => array(
       'javelin-behavior',
       'javelin-dom',
-    ),
-    'a77e2cbd' => array(
-      'javelin-behavior',
-      'javelin-stratcom',
-      'javelin-dom',
-      'javelin-vector',
     ),
     'a9747130' => array(
       'javelin-install',
